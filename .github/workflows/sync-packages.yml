@@ -1,0 +1,131 @@
+name: 同步 Node.js 官方安装包
+
+on:
+  schedule:
+    # 每周一 02:00 UTC = 北京时间 10:00
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '即使该版本的 Release 已存在，也重新下载并覆盖上传'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-nodejs-packages
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FORCE: ${{ inputs.force || false }}
+      # 同步的 LTS 主版本号
+      NODE_MAJOR: '26'
+    steps:
+      - name: 检查官方下载地址是否可用
+        run: |
+          set -euo pipefail
+          code="$(curl -sIL -o /dev/null -w '%{http_code}' --retry 3 --max-time 60 https://nodejs.org/dist/index.json)"
+          if [ "$code" != "200" ]; then
+            echo "::error::地址不可用 ($code): https://nodejs.org/dist/index.json"
+            exit 1
+          fi
+          echo "OK  $code  https://nodejs.org/dist/index.json"
+
+      - name: 识别最新 LTS 版本号
+        id: ver
+        run: |
+          set -euo pipefail
+          # index.json 按版本从新到旧排列，取指定主版本中最新且标记为 LTS 的版本
+          version="$(curl -fsSL --retry 3 https://nodejs.org/dist/index.json             | jq -r --arg m "v${NODE_MAJOR}." '[.[] | select(.lts != false) | .version | select(startswith($m))][0] // empty'             | sed 's/^v//')"
+          if [ -z "$version" ]; then
+            echo "::error::未能找到 Node.js v${NODE_MAJOR} LTS 版本"
+            exit 1
+          fi
+          for f in "node-v${version}-x64.msi" "node-v${version}-arm64.msi" "node-v${version}.pkg" "node-v${version}-linux-x64.tar.xz" "node-v${version}-linux-arm64.tar.xz"; do
+            url="https://nodejs.org/dist/v${version}/${f}"
+            [ "$(curl -sIL -o /dev/null -w '%{http_code}' --max-time 60 "$url")" = "200" ] || { echo "::error::地址不可用: $url"; exit 1; }
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=nodejs-$version" >> "$GITHUB_OUTPUT"
+          echo "Node.js LTS $version"
+
+      - name: 若该版本已同步则跳过
+        id: gate
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [ "$FORCE" = "true" ]; then
+              echo "Release $TAG 已存在，force=true，将覆盖已有文件"
+              echo "exists=true" >> "$GITHUB_OUTPUT"
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "Release $TAG 已存在，本次跳过"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 下载官方安装包
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          dl() { curl -fL --retry 3 --retry-delay 5 -o "dist/$2" "$1"; }
+          base="https://nodejs.org/dist/v${VERSION}"
+          dl "$base/node-v${VERSION}-x64.msi" "nodejs-windows-x64.msi"
+          dl "$base/node-v${VERSION}-arm64.msi" "nodejs-windows-arm64.msi"
+          dl "$base/node-v${VERSION}.pkg" "nodejs-macos.pkg"
+          dl "$base/node-v${VERSION}-linux-x64.tar.xz" "nodejs-linux-x64.tar.xz"
+          dl "$base/node-v${VERSION}-linux-arm64.tar.xz" "nodejs-linux-arm64.tar.xz"
+          cd dist
+          sha256sum -- * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: 发布到 GitHub Releases
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          EXISTS: ${{ steps.gate.outputs.exists }}
+        run: |
+          set -euo pipefail
+          notes="release-notes.md"
+          {
+            echo "## Node.js 安装包镜像"
+            echo
+            echo "- Node.js LTS 版本：**${VERSION}**"
+            echo "- 同步时间：$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')（北京时间）"
+            echo
+            echo "| 系统 | 安装包 | 文件 |"
+            echo "| --- | --- | --- |"
+            echo "| Windows | x64 MSI 安装程序 | nodejs-windows-x64.msi |"
+            echo "| Windows | ARM64 MSI 安装程序 | nodejs-windows-arm64.msi |"
+            echo "| macOS | PKG 安装程序（通用） | nodejs-macos.pkg |"
+            echo "| Linux | x64 二进制包 | nodejs-linux-x64.tar.xz |"
+            echo "| Linux | ARM64 二进制包 | nodejs-linux-arm64.tar.xz |"
+            echo
+            echo "安装包来自 Node.js 官方 nodejs.org，SHA-256 校验值见 **SHA256SUMS.txt**。安装步骤请阅读仓库 README。"
+          } > "$notes"
+
+          if [ "$EXISTS" = "true" ]; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes" --latest
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+              --title "Node.js $VERSION LTS" \
+              --notes-file "$notes" --latest
+          fi
