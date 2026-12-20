@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/AM-QAQ/nodejs-install/main/scripts/
 | Linux | x64 二进制包 | [nodejs-linux-x64.tar.xz](../../releases/latest/download/nodejs-linux-x64.tar.xz) |
 | Linux | ARM64 二进制包 | [nodejs-linux-arm64.tar.xz](../../releases/latest/download/nodejs-linux-arm64.tar.xz) |
 
-> 安装包由 GitHub Actions 每周一北京时间 10:00 自动从 Node.js 官方同步到 [Releases](../../releases/latest)。
+> 安装包由 GitHub Actions 每两周（每月 1 日、15 日 10:00）自动检查 Node.js 官方更新并同步到 [Releases](../../releases/latest)，无更新自动跳过。
 
 ---
 
