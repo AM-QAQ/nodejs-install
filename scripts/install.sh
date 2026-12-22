@@ -1,107 +1,103 @@
 #!/usr/bin/env bash
-# Node.js 原生一键安装（Linux / macOS，安装官方 LTS 版本，并自动把 npm 源切换为 npmmirror 国内镜像）
-# Linux : curl -fsSL https://raw.githubusercontent.com/AM-QAQ/nodejs-install/main/scripts/install.sh | sudo bash
-# macOS : curl -fsSL https://raw.githubusercontent.com/AM-QAQ/nodejs-install/main/scripts/install.sh | bash
-# 可选环境变量:
-#   NODE_MAJOR       LTS 主版本号，默认 26（v26 LTS "Lithium"）
-#   NODE_VERSION     指定完整版本号，如 26.15.1（默认取该主版本的最新版）
-#   NPM_REGISTRY     npm 镜像地址，默认 https://registry.npmmirror.com；设为 https://registry.npmjs.org 恢复官方源
-#   USE_MIRROR=0     从 nodejs.org 官方下载（默认从 npmmirror 镜像下载，失败时回退官方）
+# 首次安装。NODE_VERSION 优先于 NODE_MAJOR。USE_MIRROR=0 禁用备用下载。
 main() {
   set -euo pipefail
-
-  NODE_MAJOR="${NODE_MAJOR:-26}"
-  NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
-  USE_MIRROR="${USE_MIRROR:-1}"
-
-  info() { printf '\033[1;32m[Node.js]\033[0m %s\n' "$*"; }
-  die()  { printf '\033[1;31m[Node.js] 错误:\033[0m %s\n' "$*" >&2; exit 1; }
-
-  need() { command -v "$1" >/dev/null 2>&1 || die "缺少命令: $1"; }
-  need curl
-  need tar
-
-  # 解析版本号
-  if [ -n "${NODE_VERSION:-}" ]; then
-    VERSION="${NODE_VERSION#v}"
-  else
-    VERSION="$(curl -fsSL --max-time 30 "https://nodejs.org/dist/index.json" 2>/dev/null \
-      | grep -oE "\"version\":\"v${NODE_MAJOR}\\.[0-9]+\\.[0-9]+\"" | head -n1 | grep -oE '[0-9]+[.][0-9]+[.][0-9]+' || true)"
-    if [ -z "$VERSION" ]; then
-      VERSION="$(curl -fsSL --max-time 30 "https://npmmirror.com/mirrors/node/index.json" \
-        | grep -oE "\"version\":\"v${NODE_MAJOR}\\.[0-9]+\\.[0-9]+\"" | head -n1 | grep -oE '[0-9]+[.][0-9]+[.][0-9]+' || true)"
-    fi
-    [ -n "$VERSION" ] || VERSION="26.15.1"
+  die() { echo "[Node.js] $*" >&2; exit 1; }
+  existing() { die "已有 Node.js、npm 或版本管理器，未覆盖。请先按教程验证原安装。"; }
+  owner_home="$HOME"
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+    owner_home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+    [ -n "$owner_home" ] || die "无法确定当前用户目录"
   fi
-
-  case "$(uname -m)" in
-    x86_64|amd64) NARCH=x64 ;;
-    aarch64|arm64) NARCH=arm64 ;;
-    *) die "不支持的 CPU 架构: $(uname -m)" ;;
-  esac
-
-  case "$(uname -s)" in
-    Linux)  OS=linux ;;
-    Darwin) OS=darwin; [ "$(id -u)" -ne 0 ] || die "macOS 请不要用 sudo 运行本脚本" ;;
-    *) die "不支持的系统: $(uname -s)（Windows 请使用 scripts/install.ps1）" ;;
-  esac
-
-  PKG="node-v${VERSION}-${OS}-${NARCH}.tar.xz"
-  if [ "$USE_MIRROR" = "1" ]; then
-    URLS=("https://npmmirror.com/mirrors/node/v${VERSION}/${PKG}" "https://nodejs.org/dist/v${VERSION}/${PKG}")
-  else
-    URLS=("https://nodejs.org/dist/v${VERSION}/${PKG}" "https://npmmirror.com/mirrors/node/v${VERSION}/${PKG}")
+  if command -v node >/dev/null && command -v npm >/dev/null; then
+    node -v && npm -v || existing
+    echo "已安装 Node.js 和 npm，未修改现有环境。"
+    return 0
   fi
-
-  TMP="$(mktemp -d)"
-  trap 'rm -rf "$TMP"' EXIT
-  ok=0
-  for u in "${URLS[@]}"; do
-    info "下载 $u"
-    if curl -fL --retry 2 --max-time 900 -o "$TMP/$PKG" "$u"; then ok=1; break; fi
-    info "下载失败，尝试下一个地址"
+  for cmd in node npm npx fnm nvm volta; do
+    if command -v "$cmd" >/dev/null; then existing; fi
   done
-  [ "$ok" = "1" ] || die "Node.js 安装包下载失败"
-
-  if [ "$OS" = "linux" ]; then
-    SUDO=""
-    if [ "$(id -u)" -ne 0 ]; then command -v sudo >/dev/null 2>&1 || die "请使用 root 运行，或先安装 sudo"; SUDO="sudo"; fi
-    PREFIX=/usr/local
-    info "解压安装到 $PREFIX"
-    $SUDO mkdir -p "$PREFIX"
-    $SUDO tar -xf "$TMP/$PKG" -C "$PREFIX" --strip-components=1 --no-same-owner
-    hash -r 2>/dev/null || true
-  else
-    PREFIX=/usr/local
-    info "解压安装到 $PREFIX（需要输入密码以获得管理员权限）"
-    sudo mkdir -p "$PREFIX"
-    sudo tar -xf "$TMP/$PKG" -C "$PREFIX" --strip-components=1 --no-same-owner
-    export PATH="$PREFIX/bin:$PATH"
-    hash -r 2>/dev/null || true
+  for path in "$owner_home/.nvm" "$owner_home/.fnm" "$owner_home/.local/share/fnm" \
+      "$owner_home/Library/Application Support/fnm" "$owner_home/.volta" "$owner_home/.asdf/installs/nodejs" \
+      /opt/homebrew/bin/node /usr/local/lib/node_modules/npm /usr/local/bin/{node,npm,npx}; do
+    if [ -e "$path" ] || [ -L "$path" ]; then existing; fi
+  done
+  case "$(uname -s)" in
+    Linux) os=linux; [ "$(id -u)" -eq 0 ] || die "请按教程使用 sudo bash" ;;
+    Darwin) os=darwin; [ "$(id -u)" -ne 0 ] || die "Mac 请直接运行，不要加 sudo" ;;
+    *) die "不支持当前系统" ;;
+  esac
+  case "$(uname -m)" in
+    x86_64|amd64) arch=x64 ;;
+    arm64|aarch64) arch=arm64 ;;
+    *) die "仅支持 x64 和 ARM64" ;;
+  esac
+  for cmd in curl tar awk; do command -v "$cmd" >/dev/null || die "缺少 $cmd"; done
+  major="${NODE_MAJOR:-26}"
+  [[ $major =~ ^[0-9]+$ ]] || die "NODE_MAJOR 必须是数字"
+  tmp=$(mktemp -d)
+  trap 'rm -f "$tmp/node" "$tmp/index" "$tmp/sums" "$tmp/node.tar.xz"; rmdir "$tmp" 2>/dev/null || true' EXIT
+  version="${NODE_VERSION:-}"
+  version="${version#v}"
+  if [ -z "$version" ]; then
+    curl -fsSL --max-time 45 https://nodejs.org/dist/index.json -o "$tmp/index" || die "读取官方版本失败，请检查网络或手动安装"
+    version=$(awk -v m="$major" 'BEGIN{RS="}"}
+      /"lts"[[:space:]]*:[[:space:]]*"/ && match($0, /"version"[[:space:]]*:[[:space:]]*"v[0-9]+\.[0-9]+\.[0-9]+"/) {
+        v=substr($0,RSTART,RLENGTH); sub(/^.*"v/,"",v); sub(/"$/,"",v)
+        if (index(v,m ".")==1) {print v; exit}
+      }' "$tmp/index")
   fi
-
-  command -v node >/dev/null 2>&1 || die "node 安装后未找到，请检查上面的输出"
-  node -v
-  npm -v
-
-  info "设置 npm 镜像: $NPM_REGISTRY"
-  if [ "$OS" = "linux" ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
-    # 以 sudo 运行时，把镜像写入实际用户的 ~/.npmrc
-    sudo -u "$SUDO_USER" -H npm config set registry "$NPM_REGISTRY"
-  else
-    npm config set registry "$NPM_REGISTRY"
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "找不到对应 LTS 版本或版本号格式无效"
+  file="node-v$version-$os-$arch.tar.xz"
+  base="https://nodejs.org/dist/v$version"
+  curl -fsSL --max-time 45 "$base/SHASUMS256.txt" -o "$tmp/sums" || die "无法获取官方校验值"
+  expected=$(awk -v f="$file" '$2==f {print $1}' "$tmp/sums")
+  [[ $expected =~ ^[a-f0-9]{64}$ ]] || die "缺少官方校验值，已停止"
+  echo "正在下载 Node.js $version..."
+  if ! curl -fsSL --max-time 300 "$base/$file" -o "$tmp/node.tar.xz"; then
+    [ "${USE_MIRROR:-1}" != 0 ] || die "官方下载失败"
+    curl -fsSL --max-time 300 "https://npmmirror.com/mirrors/node/v$version/$file" -o "$tmp/node.tar.xz" || die "备用下载失败"
   fi
+  if command -v sha256sum >/dev/null; then actual=$(sha256sum "$tmp/node.tar.xz")
+  else actual=$(shasum -a 256 "$tmp/node.tar.xz"); fi
+  [ "${actual%% *}" = "$expected" ] || die "校验失败，已停止安装"
 
-  cat <<EOF
+  if [ "$os" = linux ]; then
+    if ! command -v xz >/dev/null || ! ldconfig -p 2>/dev/null | grep 'libatomic.so.1' >/dev/null; then
+      echo "正在安装解压工具和 Node.js 运行库..."
+      if command -v apt-get >/dev/null; then
+        apt-get update
+        DEBIAN_FRONTEND=noninteractive apt-get install -y xz-utils libatomic1 libstdc++6
+      elif command -v dnf >/dev/null; then
+        dnf install -y xz libatomic libstdc++
+      else
+        die "请先安装 xz、libatomic 和 libstdc++"
+      fi
+    fi
+  fi
+  # 先验证二进制能运行，再安装到系统目录。
+  tar -xOf "$tmp/node.tar.xz" "${file%.tar.xz}/bin/node" >"$tmp/node"
+  chmod 700 "$tmp/node"
+  if [ "$("$tmp/node" -v)" != "v$version" ]; then die "当前系统无法运行该版本，未写入安装目录"; fi
+  rm -f "$tmp/node"
 
-==================== Node.js 安装完成 ====================
-  node 版本 : $(node -v)
-  npm 版本  : $(npm -v)
-  npm 镜像  : $(npm config get registry)
-  安装位置  : $PREFIX/bin
-
-  如当前终端找不到 node，请新开一个终端再运行 node -v
-==========================================================
-EOF
+  # 独立目录加无覆盖链接，保留已有文件。
+  dest="/usr/local/lib/node-v$version-$os-$arch"
+  [ ! -e "$dest" ] || existing
+  as_root() { if [ "$os" = darwin ]; then sudo "$@"; else "$@"; fi; }
+  as_root mkdir -p /usr/local/lib /usr/local/bin
+  as_root mkdir "$dest"
+  as_root tar -xf "$tmp/node.tar.xz" -C "$dest" --strip-components=1 --no-same-owner
+  for cmd in node npm npx; do as_root ln -s "$dest/bin/$cmd" "/usr/local/bin/$cmd"; done
+  export PATH="/usr/local/bin:$PATH"
+  [ "$(node -v)" = "v$version" ] || die "Node.js 版本验证失败"
+  npm_version=$(npm -v) || die "npm 验证失败"
+  [[ $npm_version =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || die "npm 版本异常"
+  if [ -n "${NPM_REGISTRY:-}" ]; then
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+      sudo -u "$SUDO_USER" -H /usr/local/bin/npm config set registry "$NPM_REGISTRY"
+    else npm config set registry "$NPM_REGISTRY"; fi
+  fi
+  echo "Node.js 安装成功！node v$version，npm $npm_version"
 }
 main "$@"

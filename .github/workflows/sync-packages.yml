@@ -2,7 +2,7 @@ name: 同步 Node.js 官方安装包
 
 on:
   schedule:
-    # 每两周（每月 1 日、15 日北京时间 10:00）检查官方版本
+    # 每月两次检查官方版本（1 日、15 日北京时间 10:00）
     - cron: '0 2 1,15 * *'
   workflow_dispatch:
     inputs:
@@ -43,7 +43,9 @@ jobs:
         run: |
           set -euo pipefail
           # index.json 按版本从新到旧排列，取指定主版本中最新且标记为 LTS 的版本
-          version="$(curl -fsSL --retry 3 https://nodejs.org/dist/index.json             | jq -r --arg m "v${NODE_MAJOR}." '[.[] | select(.lts != false) | .version | select(startswith($m))][0] // empty'             | sed 's/^v//')"
+          version=$(curl -fsSL --retry 3 https://nodejs.org/dist/index.json |
+            jq -er --arg m "v${NODE_MAJOR}." 'first(.[] | select(.lts | type=="string") | .version | select(startswith($m))) | ltrimstr("v")')
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           if [ -z "$version" ]; then
             echo "::error::未能找到 Node.js v${NODE_MAJOR} LTS 版本"
             exit 1
@@ -83,8 +85,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          dl() { curl -fL --retry 3 --retry-delay 5 -o "dist/$2" "$1"; }
           base="https://nodejs.org/dist/v${VERSION}"
+          curl -fsSL --retry 3 "$base/SHASUMS256.txt" -o upstream.txt
+          dl() {
+            local expected
+            expected=$(awk -v file="${1##*/}" '$2 == file {print $1}' upstream.txt)
+            [[ $expected =~ ^[0-9a-f]{64}$ ]] || exit 1
+            curl -fL --retry 3 --retry-delay 5 -o "dist/$2" "$1"
+            printf '%s  %s\n' "$expected" "dist/$2" | sha256sum -c -
+          }
           dl "$base/node-v${VERSION}-x64.msi" "nodejs-windows-x64.msi"
           dl "$base/node-v${VERSION}-arm64.msi" "nodejs-windows-arm64.msi"
           dl "$base/node-v${VERSION}.pkg" "nodejs-macos.pkg"
